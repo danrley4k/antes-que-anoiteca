@@ -1,0 +1,542 @@
+extends Node3D
+# Trecho de teste: mata brasileira com um riacho, câmera atrás do personagem.
+
+const HALF := 100.0
+const CHUNK := 25.0
+
+var rng := RandomNumberGenerator.new()
+var noise := FastNoiseLite.new()
+var player: Node3D
+var legs: Array[Node3D] = []
+var arms: Array[Node3D] = []
+var cam: Camera3D
+var yaw := PI
+var pitch := -0.16
+var walk_t := 0.0
+var move_id := -1
+var look_id := -1
+var move_from := Vector2.ZERO
+var move_vec := Vector2.ZERO
+var stick: Control
+var info: Label
+var buckets := {}
+
+func stream_x(z: float) -> float:
+	return sin(z * 0.045) * 12.0 + sin(z * 0.11) * 3.0
+
+func height(x: float, z: float) -> float:
+	var d: float = abs(x - stream_x(z))
+	var h: float = noise.get_noise_2d(x, z) * 3.0 + smoothstep(8.0, 45.0, d) * 2.5
+	return lerp(-0.75, h, smoothstep(1.6, 7.0, d))
+
+func _ready() -> void:
+	rng.seed = 7
+	noise.seed = 11
+	noise.frequency = 0.035
+	_sky()
+	_ground()
+	_water()
+	_forest()
+	_player()
+	cam = Camera3D.new()
+	cam.fov = 66
+	cam.far = 140
+	add_child(cam)
+	_hud()
+	_camera(1.0)
+
+func _sky() -> void:
+	var sky_mat := ProceduralSkyMaterial.new()
+	sky_mat.sky_top_color = Color(0.25, 0.52, 0.8)
+	sky_mat.sky_horizon_color = Color(0.72, 0.85, 0.82)
+	sky_mat.ground_horizon_color = Color(0.4, 0.55, 0.45)
+	var sky := Sky.new()
+	sky.sky_material = sky_mat
+	var env := Environment.new()
+	env.background_mode = Environment.BG_SKY
+	env.sky = sky
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.48, 0.62, 0.62)
+	env.ambient_light_energy = 0.65
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.fog_enabled = true
+	env.fog_light_color = Color(0.36, 0.52, 0.45)
+	env.fog_density = 0.012
+	env.fog_sky_affect = 0.25
+	var we := WorldEnvironment.new()
+	we.environment = env
+	add_child(we)
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-52, 35, 0)
+	sun.light_color = Color(1.0, 0.91, 0.7)
+	sun.light_energy = 1.35
+	sun.shadow_enabled = true
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun.directional_shadow_max_distance = 45.0
+	add_child(sun)
+
+func _noise_tex(size: int, freq: float, dark: Color, light: Color, stretch := 1.0) -> ImageTexture:
+	var n := FastNoiseLite.new()
+	n.seed = int(freq * 1000)
+	n.frequency = freq
+	n.fractal_octaves = 4
+	var img := Image.create(size, size, false, Image.FORMAT_RGB8)
+	for y in size:
+		for x in size:
+			var v: float = clamp(n.get_noise_2d(x * stretch, y) * 0.9 + 0.5, 0.0, 1.0)
+			img.set_pixel(x, y, dark.lerp(light, v))
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+func _leaf_tex(count: int, length: float, colors: Array) -> ImageTexture:
+	var s := 128
+	var img := Image.create(s, s, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0.16, 0.34, 0.1, 0.0))
+	for i in count:
+		var a := rng.randf() * TAU
+		var r := sqrt(rng.randf()) * (s * 0.5 - length)
+		var c := Vector2(s / 2.0, s / 2.0) + Vector2(cos(a), sin(a)) * r
+		var dir := Vector2.from_angle(rng.randf() * TAU)
+		var col: Color = colors[rng.randi() % colors.size()]
+		for py in range(int(c.y - length), int(c.y + length)):
+			for px in range(int(c.x - length), int(c.x + length)):
+				if px < 0 or py < 0 or px >= s or py >= s:
+					continue
+				var d := Vector2(px, py) - c
+				var u := d.dot(dir) / length
+				var v := d.dot(dir.orthogonal()) / (length * 0.45)
+				if u * u + v * v <= 1.0:
+					var shade := 0.75 if abs(v) < 0.1 else 1.0 + u * 0.18
+					img.set_pixel(px, py, Color(col.r * shade, col.g * shade, col.b * shade, 1.0))
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+func _mat(color: Color, rough := 0.95, tex: Texture2D = null, uv := Vector3.ONE) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = color
+	m.roughness = rough
+	m.albedo_texture = tex
+	m.uv1_scale = uv
+	return m
+
+func _leaf_mat(tex: Texture2D, tint := Color.WHITE, sway := 0.12) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = load("res://game/leaf.gdshader")
+	m.set_shader_parameter("tex", tex)
+	m.set_shader_parameter("tint", tint)
+	m.set_shader_parameter("sway", sway)
+	return m
+
+func _ground() -> void:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var step := 1.25
+	var n := int((HALF + 20.0) * 2.0 / step)
+	var start := -HALF - 20.0
+	for j in n + 1:
+		for i in n + 1:
+			var x := start + i * step
+			var z := start + j * step
+			var d: float = abs(x - stream_x(z))
+			var grass := Color(0.36, 0.55, 0.16).lerp(Color(0.24, 0.36, 0.11), clamp(noise.get_noise_2d(x * 3.0, z * 3.0) * 2.0 + 0.5, 0.0, 1.0))
+			var soil := Color(0.4, 0.29, 0.17)
+			var col := grass.lerp(soil, clamp(noise.get_noise_2d(x * 2.0 + 90.0, z * 2.0) * 3.0, 0.0, 0.8))
+			col = Color(0.72, 0.62, 0.41).lerp(col, smoothstep(2.2, 4.8, d))
+			st.set_color(col)
+			st.set_uv(Vector2(x, z) * 0.22)
+			st.add_vertex(Vector3(x, height(x, z), z))
+	for j in n:
+		for i in n:
+			var a := j * (n + 1) + i
+			for v in [a, a + 1, a + n + 1, a + 1, a + n + 2, a + n + 1]:
+				st.add_index(v)
+	st.generate_normals()
+	var m := _mat(Color.WHITE, 1.0, _noise_tex(256, 0.09, Color(0.62, 0.62, 0.55), Color(1.25, 1.25, 1.15)))
+	m.vertex_color_use_as_albedo = true
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.material_override = m
+	add_child(mi)
+
+func _water() -> void:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var n := 240
+	for i in n + 1:
+		var z := -HALF - 20.0 + i * (HALF + 20.0) * 2.0 / n
+		for k in 2:
+			st.set_uv(Vector2(k, z * 0.2))
+			st.set_normal(Vector3.UP)
+			st.set_tangent(Plane(1, 0, 0, 1))
+			st.add_vertex(Vector3(stream_x(z) - 3.4 + k * 6.8, -0.32, z))
+	for i in n:
+		var a := i * 2
+		for v in [a, a + 1, a + 2, a + 1, a + 3, a + 2]:
+			st.add_index(v)
+	var fn := FastNoiseLite.new()
+	fn.frequency = 0.03
+	var nt := NoiseTexture2D.new()
+	nt.noise = fn
+	nt.seamless = true
+	nt.as_normal_map = true
+	nt.bump_strength = 5.0
+	var m := ShaderMaterial.new()
+	m.shader = load("res://game/water.gdshader")
+	m.set_shader_parameter("waves", nt)
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.material_override = m
+	add_child(mi)
+
+# ---------- plantas ----------
+func _card(st: SurfaceTool, center: Vector3, basis: Basis, w: float, h: float) -> void:
+	var p := [Vector3(-w, -h, 0), Vector3(w, -h, 0), Vector3(w, h, 0), Vector3(-w, h, 0)]
+	var uv := [Vector2(0, 1), Vector2(1, 1), Vector2(1, 0), Vector2(0, 0)]
+	for i in [0, 1, 2, 0, 2, 3]:
+		st.set_uv(uv[i])
+		st.set_normal(basis.z)
+		st.add_vertex(center + basis * p[i])
+
+func _clumps(centers: Array, radius: float, cards: int, size: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for c in centers:
+		for i in cards:
+			var off := Vector3(rng.randfn(), rng.randfn() * 0.5, rng.randfn()) * radius * 0.5
+			var b := Basis.from_euler(Vector3(rng.randf_range(-1.3, 0.3), rng.randf() * TAU, rng.randf_range(-0.4, 0.4)))
+			var s := size * rng.randf_range(0.75, 1.25)
+			_card(st, c + off, b, s, s)
+	return st.commit()
+
+# folhas compridas saindo de um ponto (palmeira e samambaia)
+func _fronds(top: Vector3, count: int, length: float, width: float, lift: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for k in count:
+		var a := TAU * k / count + rng.randf() * 0.5
+		var dir := Vector3(cos(a), 0, sin(a))
+		var side := dir.cross(Vector3.UP)
+		var pts := []
+		for i in 5:
+			var t := i / 4.0
+			var p := top + dir * length * t + Vector3.UP * (lift * sin(t * PI * 0.8) - t * t * length * 0.3)
+			var w := width * sin(PI * (0.12 + t * 0.86))
+			pts.append([p - side * w, p + side * w, t])
+		for i in 4:
+			var q := [pts[i][0], pts[i][1], pts[i + 1][1], pts[i + 1][0]]
+			var v := [Vector2(0, pts[i][2]), Vector2(1, pts[i][2]), Vector2(1, pts[i + 1][2]), Vector2(0, pts[i + 1][2])]
+			for j in [0, 1, 2, 0, 2, 3]:
+				st.set_uv(v[j])
+				st.set_normal(Vector3.UP)
+				st.add_vertex(q[j])
+	return st.commit()
+
+func _frond_tex() -> ImageTexture:
+	var s := 128
+	var img := Image.create(s, s, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0.2, 0.4, 0.08, 0.0))
+	for y in s:
+		for x in s:
+			var u: float = abs(x - s / 2.0) / (s / 2.0)
+			var cut: bool = fmod(y + u * 40.0, 11.0) > 7.5 and u > 0.12
+			if not cut and u < 0.97:
+				var c := Color(0.62, 0.7, 0.24) if u < 0.05 else Color(0.22, 0.5, 0.12).lerp(Color(0.46, 0.66, 0.16), u)
+				img.set_pixel(x, y, Color(c.r, c.g, c.b, 1.0))
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+func _trunk(r_bottom: float, r_top: float, h: float) -> CylinderMesh:
+	var c := CylinderMesh.new()
+	c.bottom_radius = r_bottom
+	c.top_radius = r_top
+	c.height = h
+	c.radial_segments = 8
+	c.rings = 1
+	c.cap_top = false
+	c.cap_bottom = false
+	return c
+
+# guarda a instância no bloco do mapa; blocos longe não são desenhados
+func _add(key: String, mesh: Mesh, mat: Material, t: Transform3D, far: float, shadow: bool) -> void:
+	var id := "%s|%d|%d" % [key, floori(t.origin.x / CHUNK), floori(t.origin.z / CHUNK)]
+	if not buckets.has(id):
+		buckets[id] = {"mesh": mesh, "mat": mat, "far": far, "shadow": shadow, "list": []}
+	buckets[id].list.append(t)
+
+func _flush() -> void:
+	for id in buckets:
+		var b: Dictionary = buckets[id]
+		var center := Vector3.ZERO
+		for t in b.list:
+			center += t.origin
+		center /= b.list.size()
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = b.mesh
+		mm.instance_count = b.list.size()
+		for i in b.list.size():
+			var t: Transform3D = b.list[i]
+			t.origin -= center
+			mm.set_instance_transform(i, t)
+		var mi := MultiMeshInstance3D.new()
+		mi.multimesh = mm
+		mi.material_override = b.mat
+		mi.position = center
+		mi.visibility_range_end = b.far
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if b.shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mi)
+	buckets.clear()
+
+var solids: Array[Vector3] = [] # x, z, raio
+
+func _xf(x: float, y: float, z: float, s: float, r: float, tilt := 0.0) -> Transform3D:
+	return Transform3D(Basis.from_euler(Vector3(tilt, r, 0)).scaled(Vector3(s, s, s)), Vector3(x, y, z))
+
+func _spot(min_d: float) -> Vector2:
+	while true:
+		var p := Vector2(rng.randf_range(-HALF, HALF), rng.randf_range(-HALF, HALF))
+		# mata mais aberta perto do riacho, fechada longe dele
+		var d: float = abs(p.x - stream_x(p.y))
+		if d > min_d and (d > 11.0 or rng.randf() < 0.35) and p.distance_to(Vector2(stream_x(0) + 6.0, 0)) > 4.0:
+			return p
+	return Vector2.ZERO
+
+func _forest() -> void:
+	var greens := [Color(0.2, 0.46, 0.11), Color(0.32, 0.58, 0.13), Color(0.14, 0.36, 0.12), Color(0.46, 0.65, 0.17)]
+	var leaves := _leaf_mat(_leaf_tex(85, 11.0, greens))
+	var big_leaves := _leaf_mat(_leaf_tex(34, 19.0, greens), Color(1.08, 1.1, 0.95))
+	var frond := _leaf_mat(_frond_tex(), Color.WHITE, 0.2)
+	var bark_tex := _noise_tex(128, 0.09, Color(0.5, 0.4, 0.3), Color(1.15, 1.0, 0.82), 4.0)
+	var bark := _mat(Color(0.42, 0.31, 0.22), 1.0, bark_tex, Vector3(3, 4, 1))
+	var pale := _mat(Color(0.74, 0.72, 0.62), 1.0, bark_tex, Vector3(2, 6, 1))
+
+	# árvores grandes de copa cheia
+	var trunk_a := _trunk(0.42, 0.24, 8.0)
+	var crown_a := _clumps([Vector3(0, 8.6, 0), Vector3(1.9, 7.6, 0.4), Vector3(-1.7, 7.9, -0.8), Vector3(0.3, 7.4, 1.8), Vector3(-0.4, 9.6, -0.3)], 2.0, 11, 0.95)
+	var root := _trunk(0.22, 0.03, 1.5)
+	for i in 620:
+		var p := _spot(5.0)
+		var s := rng.randf_range(0.75, 1.35)
+		var y := height(p.x, p.y)
+		var r := rng.randf() * TAU
+		_add("tronco", trunk_a, bark, _xf(p.x, y + 3.8 * s, p.y, s, r), 75.0, true)
+		_add("copa", crown_a, leaves, _xf(p.x, y, p.y, s, r), 85.0, i % 2 == 0)
+		for k in 3:
+			var a := r + k * 2.1
+			_add("raiz", root, bark, Transform3D(Basis.from_euler(Vector3(0, -a, 0.95)).scaled(Vector3(s, s, s)), Vector3(p.x + cos(a) * 0.5 * s, y + 0.3 * s, p.y + sin(a) * 0.5 * s)), 30.0, false)
+		solids.append(Vector3(p.x, p.y, 0.45 * s))
+
+	# embaúbas: tronco fino e claro, folhas grandes no alto
+	var trunk_b := _trunk(0.17, 0.1, 7.0)
+	var crown_b := _clumps([Vector3(0, 7.2, 0), Vector3(1.0, 6.6, 0.2), Vector3(-0.9, 6.8, 0.5), Vector3(0.1, 6.4, -1.0)], 0.9, 6, 0.75)
+	for i in 230:
+		var p := _spot(4.0)
+		var s := rng.randf_range(0.7, 1.2)
+		var y := height(p.x, p.y)
+		var r := rng.randf() * TAU
+		_add("embauba", trunk_b, pale, _xf(p.x, y + 3.4 * s, p.y, s, r), 70.0, true)
+		_add("embaubaf", crown_b, big_leaves, _xf(p.x, y, p.y, s, r), 70.0, true)
+		solids.append(Vector3(p.x, p.y, 0.2 * s))
+
+	# palmeiras
+	var trunk_c := _trunk(0.2, 0.13, 6.0)
+	var crown_c := _fronds(Vector3(0, 6.0, 0), 9, 3.2, 0.55, 1.5)
+	for i in 240:
+		var z := rng.randf_range(-HALF, HALF)
+		var near := i < 110
+		var p := Vector2(stream_x(z) + (1.0 if rng.randf() < 0.5 else -1.0) * rng.randf_range(4.0, 8.0), z) if near else _spot(6.0)
+		var s := rng.randf_range(0.65, 1.15)
+		var y := height(p.x, p.y)
+		var r := rng.randf() * TAU
+		_add("palmeira", trunk_c, pale if i % 3 == 0 else bark, _xf(p.x, y + 2.9 * s, p.y, s, r), 70.0, true)
+		_add("palha", crown_c, frond, _xf(p.x, y, p.y, s, r), 75.0, true)
+		solids.append(Vector3(p.x, p.y, 0.24 * s))
+
+	# arbustos, samambaias, capim, flores e pedras
+	var bush := _clumps([Vector3(0, 0.55, 0), Vector3(0.45, 0.35, 0.2), Vector3(-0.4, 0.4, -0.25)], 0.5, 6, 0.42)
+	var fern := _fronds(Vector3(0, 0.15, 0), 8, 1.2, 0.26, 0.85)
+	var blade := _fronds(Vector3.ZERO, 6, 0.38, 0.045, 0.42)
+	var grass := _mat(Color(0.36, 0.56, 0.14))
+	grass.cull_mode = BaseMaterial3D.CULL_DISABLED
+	for i in 2600:
+		var p := _spot(3.6)
+		_add("arbusto", bush, leaves, _xf(p.x, height(p.x, p.y), p.y, rng.randf_range(0.6, 1.7), rng.randf() * TAU), 38.0, false)
+	for i in 2800:
+		var p := _spot(3.2)
+		_add("samambaia", fern, frond, _xf(p.x, height(p.x, p.y), p.y, rng.randf_range(0.6, 1.3), rng.randf() * TAU), 34.0, false)
+	for i in 9000:
+		var p := _spot(3.0)
+		_add("capim", blade, grass, _xf(p.x, height(p.x, p.y), p.y, rng.randf_range(0.6, 1.5), rng.randf() * TAU), 24.0, false)
+	var flower := SphereMesh.new()
+	flower.radius = 0.09
+	flower.height = 0.08
+	flower.radial_segments = 6
+	flower.rings = 2
+	var colors := [_mat(Color(1.0, 0.68, 0.08)), _mat(Color(0.86, 0.15, 0.12)), _mat(Color(0.75, 0.25, 0.7))]
+	for i in 420:
+		var z := rng.randf_range(-HALF, HALF)
+		var p := Vector2(stream_x(z) + (1.0 if rng.randf() < 0.5 else -1.0) * rng.randf_range(3.4, 7.0), z)
+		var c := i % 3
+		for k in 6:
+			var q := p + Vector2(rng.randfn(), rng.randfn()) * 0.35
+			_add("flor%d" % c, flower, colors[c], _xf(q.x, height(q.x, q.y) + rng.randf_range(0.2, 0.42), q.y, 1.0, 0), 30.0, false)
+	var rock := SphereMesh.new()
+	rock.radius = 0.7
+	rock.height = 1.1
+	rock.radial_segments = 8
+	rock.rings = 4
+	var stone := _mat(Color(0.48, 0.5, 0.45), 0.9, _noise_tex(128, 0.05, Color(0.6, 0.65, 0.55), Color(1.2, 1.2, 1.15)))
+	for i in 480:
+		var z := rng.randf_range(-HALF, HALF)
+		var along := i < 360
+		var p := Vector2(stream_x(z) + (1.0 if rng.randf() < 0.5 else -1.0) * rng.randf_range(2.2, 4.2), z) if along else _spot(6.0)
+		var s := rng.randf_range(0.25, 0.9) if along else rng.randf_range(0.8, 2.4)
+		_add("pedra", rock, stone, _xf(p.x, height(p.x, p.y) + 0.1 * s, p.y, s, rng.randf() * TAU, rng.randf() * 0.4), 65.0, true)
+		if s > 0.6:
+			solids.append(Vector3(p.x, p.y, 0.55 * s))
+	_flush()
+
+# ---------- personagem ----------
+func _part(parent: Node3D, mesh: Mesh, color: Color, pos: Vector3) -> MeshInstance3D:
+	var m := MeshInstance3D.new()
+	m.mesh = mesh
+	m.material_override = _mat(color)
+	m.position = pos
+	parent.add_child(m)
+	return m
+
+func _capsule(r: float, h: float) -> CapsuleMesh:
+	var c := CapsuleMesh.new()
+	c.radius = r
+	c.height = h
+	c.radial_segments = 10
+	c.rings = 3
+	return c
+
+func _player() -> void:
+	player = Node3D.new()
+	add_child(player)
+	var skin := Color(0.62, 0.42, 0.28)
+	for s in [-1.0, 1.0]:
+		var leg := Node3D.new()
+		leg.position = Vector3(s * 0.13, 0.88, 0)
+		player.add_child(leg)
+		_part(leg, _capsule(0.11, 0.86), Color(0.24, 0.22, 0.16), Vector3(0, -0.4, 0))
+		_part(leg, _capsule(0.12, 0.34), Color(0.16, 0.1, 0.07), Vector3(0, -0.8, 0.07)).rotation.x = PI / 2
+		legs.append(leg)
+		var arm := Node3D.new()
+		arm.position = Vector3(s * 0.34, 1.46, 0)
+		player.add_child(arm)
+		_part(arm, _capsule(0.085, 0.4), Color(0.55, 0.24, 0.16), Vector3(0, -0.14, 0))
+		_part(arm, _capsule(0.07, 0.42), skin, Vector3(0, -0.45, 0))
+		arms.append(arm)
+	_part(player, _capsule(0.24, 0.74), Color(0.55, 0.24, 0.16), Vector3(0, 1.22, 0))
+	_part(player, _capsule(0.2, 0.56), Color(0.36, 0.3, 0.14), Vector3(0, 1.22, -0.25))
+	var head := SphereMesh.new()
+	head.radius = 0.17
+	head.height = 0.36
+	_part(player, head, skin, Vector3(0, 1.74, 0))
+	_part(player, head, Color(0.08, 0.05, 0.03), Vector3(0, 1.79, -0.035)).scale = Vector3(1.08, 0.88, 1.08)
+	var z := 0.0
+	player.position = Vector3(stream_x(z) + 6.0, height(stream_x(z) + 6.0, z), z)
+	player.rotation.y = PI
+
+# ---------- controles ----------
+func _hud() -> void:
+	var layer := CanvasLayer.new()
+	add_child(layer)
+	info = Label.new()
+	info.position = Vector2(30, 20)
+	info.add_theme_font_size_override("font_size", 24)
+	info.add_theme_color_override("font_outline_color", Color.BLACK)
+	info.add_theme_constant_override("outline_size", 6)
+	layer.add_child(info)
+	stick = Panel.new()
+	var box := StyleBoxFlat.new()
+	box.bg_color = Color(1, 1, 1, 0.18)
+	box.set_corner_radius_all(80)
+	stick.add_theme_stylebox_override("panel", box)
+	stick.size = Vector2(160, 160)
+	stick.visible = false
+	stick.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(stick)
+
+func _unhandled_input(e: InputEvent) -> void:
+	var w := get_viewport().get_visible_rect().size.x
+	if e is InputEventScreenTouch:
+		if e.pressed:
+			if e.position.x < w * 0.45 and move_id < 0:
+				move_id = e.index
+				move_from = e.position
+				stick.position = e.position - stick.size / 2.0
+				stick.visible = true
+			elif look_id < 0:
+				look_id = e.index
+		elif e.index == move_id:
+			move_id = -1
+			move_vec = Vector2.ZERO
+			stick.visible = false
+		elif e.index == look_id:
+			look_id = -1
+	elif e is InputEventScreenDrag:
+		if e.index == move_id:
+			move_vec = ((e.position - move_from) / 80.0).limit_length(1.0)
+		elif e.index == look_id:
+			yaw -= e.relative.x * 0.005
+			pitch = clamp(pitch - e.relative.y * 0.003, -0.6, 0.15)
+
+func _camera(k: float) -> void:
+	var fwd := Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch))
+	var head := player.position + Vector3(0, 1.7, 0)
+	var right := Vector3(-cos(yaw), 0, sin(yaw))
+	var want := head - fwd * 3.6 + right * 0.35 + Vector3(0, 0.25, 0)
+	# tronco entre a cabeça e a câmera: aproxima a câmera
+	var a := Vector2(head.x, head.z)
+	var ab := Vector2(want.x, want.z) - a
+	var near := 1.0
+	for o in solids:
+		var c := Vector2(o.x, o.y) - a
+		if c.length_squared() > 36.0 or ab.length_squared() < 0.01:
+			continue
+		var u := c.dot(ab) / ab.length_squared()
+		if u > 0.15 and u < near and (ab * u).distance_to(c) < o.z + 0.15:
+			near = u
+	if near < 1.0:
+		want = head.lerp(want, max(0.3, near - 0.08))
+	want.y = max(want.y, height(want.x, want.z) + 0.4)
+	cam.position = cam.position.lerp(want, k)
+	cam.look_at(head + fwd * 4.0)
+
+func _process(dt: float) -> void:
+	var v := move_vec
+	v.x += float(Input.is_physical_key_pressed(KEY_D)) - float(Input.is_physical_key_pressed(KEY_A))
+	v.y += float(Input.is_physical_key_pressed(KEY_S)) - float(Input.is_physical_key_pressed(KEY_W))
+	v = v.limit_length(1.0)
+	var fwd := Vector3(sin(yaw), 0, cos(yaw))
+	var right := Vector3(-cos(yaw), 0, sin(yaw))
+	var dir := fwd * -v.y + right * v.x
+	var swing := 0.0
+	if dir.length() > 0.08:
+		var p := player.position
+		var speed := 2.4 if p.y < -0.3 else 4.4 # dentro d'água anda devagar
+		p += dir * speed * dt
+		for s in solids:
+			var d := Vector2(p.x - s.x, p.z - s.y)
+			var m: float = s.z + 0.3
+			if d.length_squared() < m * m and d.length_squared() > 0.0001:
+				d = d.normalized() * m
+				p.x = s.x + d.x
+				p.z = s.y + d.y
+		p.x = clamp(p.x, -HALF + 2.0, HALF - 2.0)
+		p.z = clamp(p.z, -HALF + 2.0, HALF - 2.0)
+		p.y = height(p.x, p.z)
+		player.position = p
+		player.rotation.y = lerp_angle(player.rotation.y, atan2(dir.x, dir.z), min(1.0, dt * 10.0))
+		walk_t += dt * speed * 2.0 * dir.length()
+		swing = sin(walk_t) * 0.7
+	for i in 2:
+		var s := swing if i == 0 else -swing
+		legs[i].rotation.x = lerp(legs[i].rotation.x, s, min(1.0, dt * 14.0))
+		arms[i].rotation.x = lerp(arms[i].rotation.x, -s * 0.8, min(1.0, dt * 14.0))
+	_camera(min(1.0, dt * 12.0))
+	info.text = "Antes que Anoiteça · teste %d · %d fps" % [1, Engine.get_frames_per_second()]
