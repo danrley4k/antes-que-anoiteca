@@ -10,7 +10,9 @@ void fragment() {
 	float edge = smoothstep(0.0, 0.25, UV.x) * smoothstep(1.0, 0.75, UV.x);
 	ALBEDO = mix(vec3(0.55, 0.62, 0.45), vec3(0.08, 0.28, 0.25), edge);
 	ALPHA = mix(0.35, 0.78, edge);
-	ROUGHNESS = 0.08;
+	float glint = pow(max(0.0, a.r + b.g - 1.05), 2.0);
+	EMISSION = vec3(1.0, 0.9, 0.65) * glint * 5.0;
+	ROUGHNESS = 0.05;
 	METALLIC = 0.1;
 	SPECULAR = 0.7;
 }

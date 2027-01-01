@@ -56,9 +56,15 @@ func _sky() -> void:
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.48, 0.62, 0.62)
-	env.ambient_light_energy = 0.65
+	env.ambient_light_color = Color(0.36, 0.52, 0.66)
+	env.ambient_light_energy = 0.62
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.adjustment_enabled = true
+	env.adjustment_saturation = 1.22
+	env.adjustment_contrast = 1.1
+	env.glow_enabled = true
+	env.glow_intensity = 0.5
+	env.glow_bloom = 0.04
 	env.fog_enabled = true
 	env.fog_light_color = Color(0.36, 0.52, 0.45)
 	env.fog_density = 0.012
@@ -68,8 +74,8 @@ func _sky() -> void:
 	add_child(we)
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-52, 35, 0)
-	sun.light_color = Color(1.0, 0.91, 0.7)
-	sun.light_energy = 1.35
+	sun.light_color = Color(1.0, 0.84, 0.54)
+	sun.light_energy = 1.7
 	sun.shadow_enabled = true
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	sun.directional_shadow_max_distance = 45.0
@@ -105,8 +111,8 @@ func _leaf_tex(count: int, length: float, colors: Array) -> ImageTexture:
 				var d := Vector2(px, py) - c
 				var u := d.dot(dir) / length
 				var v := d.dot(dir.orthogonal()) / (length * 0.45)
-				if u * u + v * v <= 1.0:
-					var shade := 0.75 if abs(v) < 0.1 else 1.0 + u * 0.18
+				if u * u + v * v / max(0.15, 1.0 - u * 0.6) <= 1.0:
+					var shade := 1.35 if abs(v) < 0.09 else (0.8 if v < 0.0 else 1.05) + u * 0.25
 					img.set_pixel(px, py, Color(col.r * shade, col.g * shade, col.b * shade, 1.0))
 	img.generate_mipmaps()
 	return ImageTexture.create_from_image(img)
@@ -358,13 +364,13 @@ func _forest() -> void:
 	var blade := _fronds(Vector3.ZERO, 6, 0.38, 0.045, 0.42)
 	var grass := _mat(Color(0.36, 0.56, 0.14))
 	grass.cull_mode = BaseMaterial3D.CULL_DISABLED
-	for i in 2600:
+	for i in 3000:
 		var p := _spot(3.6)
 		_add("arbusto", bush, leaves, _xf(p.x, height(p.x, p.y), p.y, rng.randf_range(0.6, 1.7), rng.randf() * TAU), 38.0, false)
-	for i in 2800:
+	for i in 3400:
 		var p := _spot(3.2)
 		_add("samambaia", fern, frond, _xf(p.x, height(p.x, p.y), p.y, rng.randf_range(0.6, 1.3), rng.randf() * TAU), 34.0, false)
-	for i in 9000:
+	for i in 11000:
 		var p := _spot(3.0)
 		_add("capim", blade, grass, _xf(p.x, height(p.x, p.y), p.y, rng.randf_range(0.6, 1.5), rng.randf() * TAU), 24.0, false)
 	var flower := SphereMesh.new()
@@ -394,7 +400,42 @@ func _forest() -> void:
 		_add("pedra", rock, stone, _xf(p.x, height(p.x, p.y) + 0.1 * s, p.y, s, rng.randf() * TAU, rng.randf() * 0.4), 65.0, true)
 		if s > 0.6:
 			solids.append(Vector3(p.x, p.y, 0.55 * s))
+	var tall := _fronds(Vector3.ZERO, 7, 0.55, 0.035, 1.0)
+	var dry := _mat(Color(0.52, 0.66, 0.17))
+	dry.cull_mode = BaseMaterial3D.CULL_DISABLED
+	for i in 2400:
+		var p := _spot(3.4)
+		_add("capimalto", tall, dry, _xf(p.x, height(p.x, p.y), p.y, rng.randf_range(0.6, 1.2), rng.randf() * TAU), 26.0, false)
+	var hang := _fronds(Vector3(0, 7.0, 0), 4, 1.0, 0.04, 0.1)
+	var vine := _trunk(0.025, 0.025, 4.0)
+	var vine_mat := _mat(Color(0.2, 0.25, 0.08))
+	for i in 420:
+		var p := _spot(5.0)
+		var y := height(p.x, p.y)
+		_add("cipo", vine, vine_mat, _xf(p.x, y + 5.5 + rng.randf(), p.y, 1.0, 0.0, rng.randf_range(-0.2, 0.2)), 40.0, false)
+		_add("cipofolha", hang, frond, _xf(p.x, y - 3.0, p.y, 1.0, rng.randf() * TAU), 40.0, false)
+	_shafts()
 	_flush()
+
+func _shafts() -> void:
+	var grad := Image.create(32, 64, false, Image.FORMAT_RGBA8)
+	for y in 64:
+		for x in 32:
+			var a: float = sin(PI * (x + 0.5) / 32.0) * sin(PI * (y + 0.5) / 64.0)
+			grad.set_pixel(x, y, Color(1.0, 0.86, 0.5, a * a * 0.11))
+	var m := StandardMaterial3D.new()
+	m.albedo_texture = ImageTexture.create_from_image(grad)
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var q := QuadMesh.new()
+	q.size = Vector2(1.8, 13.0)
+	for i in 70:
+		var z := rng.randf_range(-HALF, HALF)
+		var x := stream_x(z) + rng.randf_range(-16.0, 16.0)
+		var t := Transform3D(Basis.from_euler(Vector3(0, rng.randf() * TAU, 0.5)), Vector3(x, height(x, z) + 5.0, z))
+		_add("feixe", q, m, t, 45.0, false)
 
 # ---------- personagem ----------
 func _part(parent: Node3D, mesh: Mesh, color: Color, pos: Vector3) -> MeshInstance3D:
@@ -502,7 +543,7 @@ func _camera(k: float) -> void:
 		if u > 0.15 and u < near and (ab * u).distance_to(c) < o.z + 0.15:
 			near = u
 	if near < 1.0:
-		want = head.lerp(want, max(0.3, near - 0.08))
+		want = head.lerp(want, max(0.6, near - 0.08))
 	want.y = max(want.y, height(want.x, want.z) + 0.4)
 	cam.position = cam.position.lerp(want, k)
 	cam.look_at(head + fwd * 4.0)
@@ -539,4 +580,4 @@ func _process(dt: float) -> void:
 		legs[i].rotation.x = lerp(legs[i].rotation.x, s, min(1.0, dt * 14.0))
 		arms[i].rotation.x = lerp(arms[i].rotation.x, -s * 0.8, min(1.0, dt * 14.0))
 	_camera(min(1.0, dt * 12.0))
-	info.text = "Antes que Anoiteça · teste %d · %d fps" % [1, Engine.get_frames_per_second()]
+	info.text = "Antes que Anoiteça · teste %d · %d fps" % [2, Engine.get_frames_per_second()]
