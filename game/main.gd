@@ -26,8 +26,12 @@ func stream_x(z: float) -> float:
 
 func height(x: float, z: float) -> float:
 	var d: float = abs(x - stream_x(z))
-	var h: float = noise.get_noise_2d(x, z) * 3.0 + smoothstep(8.0, 45.0, d) * 2.5
-	return lerp(-0.75, h, smoothstep(1.6, 7.0, d))
+	var h: float = noise.get_noise_2d(x, z) * 2.4 + smoothstep(6.0, 20.0, d) * 1.6
+	# paredões de montanha dos dois lados do vale
+	var e := d + noise.get_noise_2d(x * 2.5, z * 2.5) * 6.0
+	h += smoothstep(21.0, 27.0, e) * (11.0 + noise.get_noise_2d(x * 0.8 + 40.0, z * 0.8) * 10.0)
+	h += smoothstep(31.0, 40.0, e) * (7.0 + noise.get_noise_2d(x * 1.5, z * 1.5 + 70.0) * 9.0)
+	return lerp(-0.6, h, smoothstep(1.6, 6.0, d))
 
 func _ready() -> void:
 	rng.seed = 7
@@ -40,7 +44,7 @@ func _ready() -> void:
 	_player()
 	cam = Camera3D.new()
 	cam.fov = 66
-	cam.far = 140
+	cam.far = 220
 	add_child(cam)
 	_hud()
 	_camera(1.0)
@@ -50,6 +54,18 @@ func _sky() -> void:
 	sky_mat.sky_top_color = Color(0.25, 0.52, 0.8)
 	sky_mat.sky_horizon_color = Color(0.72, 0.85, 0.82)
 	sky_mat.ground_horizon_color = Color(0.4, 0.55, 0.45)
+	var n := FastNoiseLite.new()
+	n.seed = 5
+	n.frequency = 0.012
+	n.fractal_octaves = 5
+	var img := Image.create(512, 256, false, Image.FORMAT_RGBA8)
+	for y in 256:
+		for x in 512:
+			var a := TAU * x / 512.0
+			var v := n.get_noise_3d(cos(a) * 82.0, y * 2.2, sin(a) * 82.0)
+			var c: float = smoothstep(0.02, 0.4, v) * smoothstep(256.0, 150.0, float(y))
+			img.set_pixel(x, y, Color(c, c, c * 0.95, c))
+	sky_mat.sky_cover = ImageTexture.create_from_image(img)
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
 	var env := Environment.new()
@@ -63,11 +79,11 @@ func _sky() -> void:
 	env.adjustment_saturation = 1.22
 	env.adjustment_contrast = 1.1
 	env.glow_enabled = true
-	env.glow_intensity = 0.5
-	env.glow_bloom = 0.04
+	env.glow_intensity = 0.75
+	env.glow_bloom = 0.1
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.36, 0.52, 0.45)
-	env.fog_density = 0.012
+	env.fog_light_color = Color(0.38, 0.58, 0.7)
+	env.fog_density = 0.01
 	env.fog_sky_affect = 0.25
 	var we := WorldEnvironment.new()
 	we.environment = env
@@ -77,6 +93,7 @@ func _sky() -> void:
 	sun.light_color = Color(1.0, 0.84, 0.54)
 	sun.light_energy = 1.7
 	sun.shadow_enabled = true
+	sun.shadow_blur = 2.2
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	sun.directional_shadow_max_distance = 45.0
 	add_child(sun)
@@ -91,6 +108,17 @@ func _noise_tex(size: int, freq: float, dark: Color, light: Color, stretch := 1.
 		for x in size:
 			var v: float = clamp(n.get_noise_2d(x * stretch, y) * 0.9 + 0.5, 0.0, 1.0)
 			img.set_pixel(x, y, dark.lerp(light, v))
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+# mapa de relevo feito de ruído
+func _relief(freq: float, strength: float) -> ImageTexture:
+	var n := FastNoiseLite.new()
+	n.seed = 23
+	n.frequency = freq
+	var img := n.get_seamless_image(256, 256)
+	img.convert(Image.FORMAT_RGBA8)
+	img.bump_map_to_normal_map(strength)
 	img.generate_mipmaps()
 	return ImageTexture.create_from_image(img)
 
@@ -148,6 +176,10 @@ func _ground() -> void:
 			var soil := Color(0.4, 0.29, 0.17)
 			var col := grass.lerp(soil, clamp(noise.get_noise_2d(x * 2.0 + 90.0, z * 2.0) * 3.0, 0.0, 0.8))
 			col = Color(0.72, 0.62, 0.41).lerp(col, smoothstep(2.2, 4.8, d))
+			var slope: float = abs(height(x + 0.8, z) - height(x - 0.8, z)) + abs(height(x, z + 0.8) - height(x, z - 0.8))
+			var band := 0.5 + 0.5 * sin(height(x, z) * 1.9 + noise.get_noise_2d(x * 4.0, z * 4.0) * 5.0)
+			col = col.lerp(Color(0.24, 0.29, 0.31).lerp(Color(0.46, 0.47, 0.41), band), smoothstep(0.9, 2.2, slope))
+			col.a = clamp(smoothstep(5.0, 2.6, d), 0.0, 1.0)
 			st.set_color(col)
 			st.set_uv(Vector2(x, z) * 0.22)
 			st.add_vertex(Vector3(x, height(x, z), z))
@@ -157,8 +189,11 @@ func _ground() -> void:
 			for v in [a, a + 1, a + n + 1, a + 1, a + n + 2, a + n + 1]:
 				st.add_index(v)
 	st.generate_normals()
-	var m := _mat(Color.WHITE, 1.0, _noise_tex(256, 0.09, Color(0.62, 0.62, 0.55), Color(1.25, 1.25, 1.15)))
-	m.vertex_color_use_as_albedo = true
+	st.generate_tangents()
+	var m := ShaderMaterial.new()
+	m.shader = load("res://game/ground.gdshader")
+	m.set_shader_parameter("grain", _noise_tex(256, 0.07, Color.BLACK, Color.WHITE))
+	m.set_shader_parameter("relief", _relief(0.06, 5.0))
 	var mi := MeshInstance3D.new()
 	mi.mesh = st.commit()
 	mi.material_override = m
@@ -212,6 +247,72 @@ func _clumps(centers: Array, radius: float, cards: int, size: float) -> ArrayMes
 			var b := Basis.from_euler(Vector3(rng.randf_range(-1.3, 0.3), rng.randf() * TAU, rng.randf_range(-0.4, 0.4)))
 			var s := size * rng.randf_range(0.75, 1.25)
 			_card(st, c + off, b, s, s)
+	return st.commit()
+
+# tubo ao longo de pontos (tronco curvo e arco de pedra)
+func _tube(pts: Array, radii: Array, sides: int, rough: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var rings := []
+	for i in pts.size():
+		var dir: Vector3 = (pts[min(i + 1, pts.size() - 1)] - pts[max(i - 1, 0)]).normalized()
+		var a := dir.cross(Vector3(0, 0, 1)).normalized()
+		var b := dir.cross(a).normalized()
+		var ring := []
+		for k in sides + 1:
+			var ang := TAU * (k % sides) / sides
+			var r: float = radii[i] * (1.0 + noise.get_noise_2d(i * 23.0, (k % sides) * 31.0) * rough)
+			ring.append(pts[i] + (a * cos(ang) + b * sin(ang)) * r)
+		rings.append(ring)
+	for i in pts.size() - 1:
+		for k in sides:
+			var q := [rings[i][k], rings[i][k + 1], rings[i + 1][k + 1], rings[i + 1][k]]
+			var uv := [Vector2(float(k) / sides, i * 0.25), Vector2(float(k + 1) / sides, i * 0.25), Vector2(float(k + 1) / sides, (i + 1) * 0.25), Vector2(float(k) / sides, (i + 1) * 0.25)]
+			for j in [0, 2, 1, 0, 3, 2]:
+				st.set_uv(uv[j])
+				st.add_vertex(q[j])
+	st.generate_normals()
+	return st.commit()
+
+func _arch(z: float, stone: Material, frond: Material) -> void:
+	var pts: Array = []
+	var radii: Array = []
+	for i in 25:
+		var a := PI * i / 24.0
+		pts.append(Vector3(cos(a) * 15.0, sin(a) * 11.5 - 0.8, noise.get_noise_2d(i * 9.0, z) * 2.0))
+		radii.append(3.4 - sin(a) * 1.8)
+	var mesh := _tube(pts, radii, 10, 0.7)
+	for side in [-1.0, 1.0]:
+		solids.append(Vector3(stream_x(z) + side * 15.0, z, 3.6))
+	var mat: StandardMaterial3D = stone.duplicate()
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.uv1_scale = Vector3(5, 3, 1)
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.material_override = mat
+	mi.position = Vector3(stream_x(z), 0, z)
+	add_child(mi)
+	var vine := _trunk(0.04, 0.03, 1.0)
+	var vine_mat := _mat(Color(0.16, 0.22, 0.06))
+	var tuft := _clumps([Vector3.ZERO], 0.5, 5, 0.45)
+	var leaf := _leaf_mat(_leaf_tex(60, 13.0, [Color(0.2, 0.44, 0.1), Color(0.36, 0.6, 0.14)]))
+	for i in range(4, 21):
+		var p: Vector3 = mi.position + pts[i]
+		var length := rng.randf_range(1.0, 4.0)
+		var under: float = p.y - radii[i] * 0.8
+		_add("cipoarco", vine, vine_mat, Transform3D(Basis().scaled(Vector3(1, length, 1)), Vector3(p.x, under - length / 2.0, p.z + rng.randf_range(-1.0, 1.0))), 90.0, false)
+		_add("moita", tuft, leaf, _xf(p.x, p.y + radii[i] * 0.8, p.z, rng.randf_range(1.2, 2.4), rng.randf() * TAU), 100.0, false)
+
+func _flower_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for k in 6:
+		var a := TAU * k / 6.0
+		var d := Vector3(cos(a), 0, sin(a))
+		var side := d.cross(Vector3.UP)
+		for v in [Vector3.ZERO, d * 0.11 + side * 0.07 + Vector3.UP * 0.05, d * 0.2 + Vector3.UP * 0.09, Vector3.ZERO, d * 0.2 + Vector3.UP * 0.09, d * 0.11 - side * 0.07 + Vector3.UP * 0.05]:
+			st.set_normal(Vector3.UP)
+			st.add_vertex(v)
 	return st.commit()
 
 # folhas compridas saindo de um ponto (palmeira e samambaia)
@@ -299,13 +400,15 @@ func _xf(x: float, y: float, z: float, s: float, r: float, tilt := 0.0) -> Trans
 	return Transform3D(Basis.from_euler(Vector3(tilt, r, 0)).scaled(Vector3(s, s, s)), Vector3(x, y, z))
 
 func _spot(min_d: float) -> Vector2:
-	while true:
-		var p := Vector2(rng.randf_range(-HALF, HALF), rng.randf_range(-HALF, HALF))
-		# mata mais aberta perto do riacho, fechada longe dele
-		var d: float = abs(p.x - stream_x(p.y))
-		if d > min_d and (d > 11.0 or rng.randf() < 0.35) and p.distance_to(Vector2(stream_x(0) + 6.0, 0)) > 4.0:
+	for n in 60:
+		var z := rng.randf_range(-HALF, HALF)
+		var side := 1.0 if rng.randf() < 0.5 else -1.0
+		var d := rng.randf_range(min_d, 21.0) if rng.randf() < 0.86 else rng.randf_range(29.0, 44.0)
+		var p := Vector2(stream_x(z) + side * d, z)
+		# margem aberta, mata fechada longe do riacho
+		if (d > 9.0 or rng.randf() < 0.3) and p.distance_to(Vector2(stream_x(0) + 3.5, 0)) > 5.0:
 			return p
-	return Vector2.ZERO
+	return Vector2(stream_x(60.0) + 18.0, 60.0)
 
 func _forest() -> void:
 	var greens := [Color(0.2, 0.46, 0.11), Color(0.32, 0.58, 0.13), Color(0.14, 0.36, 0.12), Color(0.46, 0.65, 0.17)]
@@ -316,11 +419,16 @@ func _forest() -> void:
 	var bark := _mat(Color(0.42, 0.31, 0.22), 1.0, bark_tex, Vector3(3, 4, 1))
 	var pale := _mat(Color(0.74, 0.72, 0.62), 1.0, bark_tex, Vector3(2, 6, 1))
 
+	var bump := _relief(0.05, 7.0)
+	for mm in [bark, pale]:
+		mm.normal_enabled = true
+		mm.normal_texture = bump
+		mm.normal_scale = 1.4
 	# árvores grandes de copa cheia
 	var trunk_a := _trunk(0.42, 0.24, 8.0)
 	var crown_a := _clumps([Vector3(0, 8.6, 0), Vector3(1.9, 7.6, 0.4), Vector3(-1.7, 7.9, -0.8), Vector3(0.3, 7.4, 1.8), Vector3(-0.4, 9.6, -0.3)], 2.0, 11, 0.95)
 	var root := _trunk(0.22, 0.03, 1.5)
-	for i in 620:
+	for i in 300:
 		var p := _spot(5.0)
 		var s := rng.randf_range(0.75, 1.35)
 		var y := height(p.x, p.y)
@@ -335,7 +443,7 @@ func _forest() -> void:
 	# embaúbas: tronco fino e claro, folhas grandes no alto
 	var trunk_b := _trunk(0.17, 0.1, 7.0)
 	var crown_b := _clumps([Vector3(0, 7.2, 0), Vector3(1.0, 6.6, 0.2), Vector3(-0.9, 6.8, 0.5), Vector3(0.1, 6.4, -1.0)], 0.9, 6, 0.75)
-	for i in 230:
+	for i in 100:
 		var p := _spot(4.0)
 		var s := rng.randf_range(0.7, 1.2)
 		var y := height(p.x, p.y)
@@ -344,19 +452,37 @@ func _forest() -> void:
 		_add("embaubaf", crown_b, big_leaves, _xf(p.x, y, p.y, s, r), 70.0, true)
 		solids.append(Vector3(p.x, p.y, 0.2 * s))
 
-	# palmeiras
-	var trunk_c := _trunk(0.2, 0.13, 6.0)
-	var crown_c := _fronds(Vector3(0, 6.0, 0), 9, 3.2, 0.55, 1.5)
-	for i in 240:
+	# palmeiras curvadas sobre o riacho
+	var pts: Array = []
+	var radii: Array = []
+	for k in 17:
+		var t := k / 16.0
+		pts.append(Vector3(t * t * 2.4, t * 7.0, 0))
+		radii.append(lerp(0.27, 0.13, t) * (1.18 if k % 2 == 0 else 1.0))
+	var trunk_c := _tube(pts, radii, 8, 0.0)
+	var top := Vector3(2.4, 7.0, 0)
+	var crown_c := _fronds(top, 9, 3.9, 0.85, 1.7)
+	var nut := SphereMesh.new()
+	nut.radius = 0.2
+	nut.height = 0.44
+	nut.radial_segments = 8
+	nut.rings = 4
+	var nut_mat := _mat(Color(0.28, 0.2, 0.05))
+	for i in 150:
 		var z := rng.randf_range(-HALF, HALF)
-		var near := i < 110
-		var p := Vector2(stream_x(z) + (1.0 if rng.randf() < 0.5 else -1.0) * rng.randf_range(4.0, 8.0), z) if near else _spot(6.0)
+		var near := i < 100
+		var side := 1.0 if rng.randf() < 0.5 else -1.0
+		var p := Vector2(stream_x(z) + side * rng.randf_range(4.2, 9.0), z) if near else _spot(6.0)
 		var s := rng.randf_range(0.65, 1.15)
 		var y := height(p.x, p.y)
-		var r := rng.randf() * TAU
-		_add("palmeira", trunk_c, pale if i % 3 == 0 else bark, _xf(p.x, y + 2.9 * s, p.y, s, r), 70.0, true)
-		_add("palha", crown_c, frond, _xf(p.x, y, p.y, s, r), 75.0, true)
-		solids.append(Vector3(p.x, p.y, 0.24 * s))
+		var r := (PI if side > 0 else 0.0) + rng.randf_range(-0.6, 0.6)
+		var t := _xf(p.x, y - 0.2, p.y, s, r)
+		_add("palmeira", trunk_c, bark, t, 85.0, true)
+		_add("palha", crown_c, frond, t, 90.0, true)
+		for k in 3:
+			var q: Vector3 = t * (top + Vector3(cos(k * 2.1) * 0.25, -0.25, sin(k * 2.1) * 0.25))
+			_add("coco", nut, nut_mat, _xf(q.x, q.y, q.z, s, 0.0), 45.0, false)
+		solids.append(Vector3(p.x, p.y, 0.3 * s))
 
 	# arbustos, samambaias, capim, flores e pedras
 	var bush := _clumps([Vector3(0, 0.55, 0), Vector3(0.45, 0.35, 0.2), Vector3(-0.4, 0.4, -0.25)], 0.5, 6, 0.42)
@@ -364,58 +490,95 @@ func _forest() -> void:
 	var blade := _fronds(Vector3.ZERO, 6, 0.38, 0.045, 0.42)
 	var grass := _mat(Color(0.36, 0.56, 0.14))
 	grass.cull_mode = BaseMaterial3D.CULL_DISABLED
-	for i in 3000:
+	for i in 1300:
 		var p := _spot(3.6)
 		_add("arbusto", bush, leaves, _xf(p.x, height(p.x, p.y), p.y, rng.randf_range(0.6, 1.7), rng.randf() * TAU), 38.0, false)
-	for i in 3400:
+	for i in 1600:
 		var p := _spot(3.2)
 		_add("samambaia", fern, frond, _xf(p.x, height(p.x, p.y), p.y, rng.randf_range(0.6, 1.3), rng.randf() * TAU), 34.0, false)
-	for i in 11000:
+	for i in 6000:
 		var p := _spot(3.0)
 		_add("capim", blade, grass, _xf(p.x, height(p.x, p.y), p.y, rng.randf_range(0.6, 1.5), rng.randf() * TAU), 24.0, false)
-	var flower := SphereMesh.new()
-	flower.radius = 0.09
-	flower.height = 0.08
-	flower.radial_segments = 6
-	flower.rings = 2
-	var colors := [_mat(Color(1.0, 0.68, 0.08)), _mat(Color(0.86, 0.15, 0.12)), _mat(Color(0.75, 0.25, 0.7))]
-	for i in 420:
+	var flower := _flower_mesh()
+	var colors := [_mat(Color(1.0, 0.58, 0.04)), _mat(Color(0.85, 0.12, 0.08)), _mat(Color(0.66, 0.16, 0.6))]
+	for m in colors:
+		m.cull_mode = BaseMaterial3D.CULL_DISABLED
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var stem := _trunk(0.018, 0.012, 0.6)
+	var stem_mat := _mat(Color(0.22, 0.4, 0.08))
+	for i in 300:
 		var z := rng.randf_range(-HALF, HALF)
-		var p := Vector2(stream_x(z) + (1.0 if rng.randf() < 0.5 else -1.0) * rng.randf_range(3.4, 7.0), z)
-		var c := i % 3
-		for k in 6:
-			var q := p + Vector2(rng.randfn(), rng.randfn()) * 0.35
-			_add("flor%d" % c, flower, colors[c], _xf(q.x, height(q.x, q.y) + rng.randf_range(0.2, 0.42), q.y, 1.0, 0), 30.0, false)
+		var p := Vector2(stream_x(z) + (1.0 if rng.randf() < 0.5 else -1.0) * rng.randf_range(3.4, 8.0), z)
+		var c := 0 if i % 5 < 3 else (1 if i % 5 == 3 else 2)
+		for k in 7:
+			var q := p + Vector2(rng.randfn(), rng.randfn()) * 0.5
+			var h := rng.randf_range(0.3, 0.75)
+			var y := height(q.x, q.y)
+			_add("haste", stem, stem_mat, Transform3D(Basis().scaled(Vector3(1, h / 0.6, 1)), Vector3(q.x, y + h / 2.0, q.y)), 22.0, false)
+			_add("flor%d" % c, flower, colors[c], _xf(q.x, y + h, q.y, rng.randf_range(0.8, 1.4), rng.randf() * TAU, rng.randf_range(-0.4, 0.4)), 34.0, false)
 	var rock := SphereMesh.new()
 	rock.radius = 0.7
 	rock.height = 1.1
 	rock.radial_segments = 8
 	rock.rings = 4
 	var stone := _mat(Color(0.48, 0.5, 0.45), 0.9, _noise_tex(128, 0.05, Color(0.6, 0.65, 0.55), Color(1.2, 1.2, 1.15)))
-	for i in 480:
+	for i in 330:
 		var z := rng.randf_range(-HALF, HALF)
-		var along := i < 360
+		var along := i < 250
 		var p := Vector2(stream_x(z) + (1.0 if rng.randf() < 0.5 else -1.0) * rng.randf_range(2.2, 4.2), z) if along else _spot(6.0)
 		var s := rng.randf_range(0.25, 0.9) if along else rng.randf_range(0.8, 2.4)
 		_add("pedra", rock, stone, _xf(p.x, height(p.x, p.y) + 0.1 * s, p.y, s, rng.randf() * TAU, rng.randf() * 0.4), 65.0, true)
-		if s > 0.6:
-			solids.append(Vector3(p.x, p.y, 0.55 * s))
+		if s > 0.35:
+			solids.append(Vector3(p.x, p.y, 0.66 * s))
 	var tall := _fronds(Vector3.ZERO, 7, 0.55, 0.035, 1.0)
 	var dry := _mat(Color(0.52, 0.66, 0.17))
 	dry.cull_mode = BaseMaterial3D.CULL_DISABLED
-	for i in 2400:
+	for i in 1300:
 		var p := _spot(3.4)
 		_add("capimalto", tall, dry, _xf(p.x, height(p.x, p.y), p.y, rng.randf_range(0.6, 1.2), rng.randf() * TAU), 26.0, false)
 	var hang := _fronds(Vector3(0, 7.0, 0), 4, 1.0, 0.04, 0.1)
 	var vine := _trunk(0.025, 0.025, 4.0)
 	var vine_mat := _mat(Color(0.2, 0.25, 0.08))
-	for i in 420:
+	for i in 120:
 		var p := _spot(5.0)
 		var y := height(p.x, p.y)
 		_add("cipo", vine, vine_mat, _xf(p.x, y + 5.5 + rng.randf(), p.y, 1.0, 0.0, rng.randf_range(-0.2, 0.2)), 40.0, false)
 		_add("cipofolha", hang, frond, _xf(p.x, y - 3.0, p.y, 1.0, rng.randf() * TAU), 40.0, false)
+	stone.normal_enabled = true
+	stone.normal_texture = bump
+	stone.normal_scale = 1.6
+	# blocos de pedra ao pé dos paredões
+	for i in 260:
+		var z := rng.randf_range(-HALF, HALF)
+		var x := stream_x(z) + (1.0 if rng.randf() < 0.5 else -1.0) * rng.randf_range(20.0, 25.0)
+		var s := rng.randf_range(2.0, 5.0)
+		_add("bloco", rock, stone, _xf(x, height(x, z), z, s, rng.randf() * TAU, rng.randf_range(-0.4, 0.4)), 110.0, false)
+		solids.append(Vector3(x, z, 0.66 * s))
+	_arch(-34.0, stone, frond)
+	_arch(-88.0, stone, frond)
 	_shafts()
+	_steam()
 	_flush()
+
+func _steam() -> void:
+	var img := Image.create(64, 64, false, Image.FORMAT_RGBA8)
+	for y in 64:
+		for x in 64:
+			var a: float = max(0.0, 1.0 - Vector2(x - 31.5, y - 31.5).length() / 31.5)
+			img.set_pixel(x, y, Color(0.86, 0.95, 0.95, a * a * 0.16))
+	var m := StandardMaterial3D.new()
+	m.albedo_texture = ImageTexture.create_from_image(img)
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	m.billboard_keep_scale = true
+	m.proximity_fade_enabled = true
+	m.proximity_fade_distance = 0.6
+	var q := QuadMesh.new()
+	q.size = Vector2(3.2, 1.3)
+	for i in 160:
+		var z := rng.randf_range(-HALF, HALF)
+		_add("vapor", q, m, _xf(stream_x(z) + rng.randf_range(-2.0, 2.0), 0.15, z, rng.randf_range(0.7, 1.4), 0.0), 40.0, false)
 
 func _shafts() -> void:
 	var grad := Image.create(32, 64, false, Image.FORMAT_RGBA8)
@@ -441,7 +604,11 @@ func _shafts() -> void:
 func _part(parent: Node3D, mesh: Mesh, color: Color, pos: Vector3) -> MeshInstance3D:
 	var m := MeshInstance3D.new()
 	m.mesh = mesh
-	m.material_override = _mat(color)
+	var mat := _mat(color, 0.8)
+	mat.rim_enabled = true
+	mat.rim = 0.45
+	mat.rim_tint = 0.4
+	m.material_override = mat
 	m.position = pos
 	parent.add_child(m)
 	return m
@@ -479,12 +646,29 @@ func _player() -> void:
 	_part(player, head, skin, Vector3(0, 1.74, 0))
 	_part(player, head, Color(0.08, 0.05, 0.03), Vector3(0, 1.79, -0.035)).scale = Vector3(1.08, 0.88, 1.08)
 	var z := 0.0
-	player.position = Vector3(stream_x(z) + 6.0, height(stream_x(z) + 6.0, z), z)
+	player.position = Vector3(stream_x(z) + 3.5, height(stream_x(z) + 3.5, z), z)
 	player.rotation.y = PI
+
+# paredão e barranco íngreme não se sobem
+func can_walk(a: Vector3, b: Vector3) -> bool:
+	var h := height(b.x, b.z)
+	var run := Vector2(b.x - a.x, b.z - a.z).length()
+	return h < 4.2 and (h - a.y) <= run * 0.8 + 0.01
 
 # ---------- controles ----------
 func _hud() -> void:
+	var fx := CanvasLayer.new()
+	fx.layer = 0
+	add_child(fx)
+	var lens := ColorRect.new()
+	lens.set_anchors_preset(Control.PRESET_FULL_RECT)
+	lens.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var lm := ShaderMaterial.new()
+	lm.shader = load("res://game/lens.gdshader")
+	lens.material = lm
+	fx.add_child(lens)
 	var layer := CanvasLayer.new()
+	layer.layer = 1
 	add_child(layer)
 	info = Label.new()
 	info.position = Vector2(30, 20)
@@ -570,6 +754,15 @@ func _process(dt: float) -> void:
 				p.z = s.y + d.y
 		p.x = clamp(p.x, -HALF + 2.0, HALF - 2.0)
 		p.z = clamp(p.z, -HALF + 2.0, HALF - 2.0)
+		var from := player.position
+		if not can_walk(from, p):
+			if can_walk(from, Vector3(p.x, from.y, from.z)):
+				p.z = from.z
+			elif can_walk(from, Vector3(from.x, from.y, p.z)):
+				p.x = from.x
+			else:
+				p.x = from.x
+				p.z = from.z
 		p.y = height(p.x, p.z)
 		player.position = p
 		player.rotation.y = lerp_angle(player.rotation.y, atan2(dir.x, dir.z), min(1.0, dt * 10.0))
@@ -580,4 +773,4 @@ func _process(dt: float) -> void:
 		legs[i].rotation.x = lerp(legs[i].rotation.x, s, min(1.0, dt * 14.0))
 		arms[i].rotation.x = lerp(arms[i].rotation.x, -s * 0.8, min(1.0, dt * 14.0))
 	_camera(min(1.0, dt * 12.0))
-	info.text = "Antes que Anoiteça · teste %d · %d fps" % [2, Engine.get_frames_per_second()]
+	info.text = "Antes que Anoiteça · teste %d · %d fps" % [3, Engine.get_frames_per_second()]
