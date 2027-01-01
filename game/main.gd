@@ -9,6 +9,9 @@ var noise := FastNoiseLite.new()
 var player: Node3D
 var legs: Array[Node3D] = []
 var arms: Array[Node3D] = []
+var knees: Array[Node3D] = []
+var elbows: Array[Node3D] = []
+var body: Node3D
 var cam: Camera3D
 var yaw := PI
 var pitch := -0.16
@@ -31,7 +34,17 @@ func height(x: float, z: float) -> float:
 	var e := d + noise.get_noise_2d(x * 2.5, z * 2.5) * 6.0
 	h += smoothstep(21.0, 27.0, e) * (11.0 + noise.get_noise_2d(x * 0.8 + 40.0, z * 0.8) * 10.0)
 	h += smoothstep(31.0, 40.0, e) * (7.0 + noise.get_noise_2d(x * 1.5, z * 1.5 + 70.0) * 9.0)
-	return lerp(-0.6, h, smoothstep(1.6, 6.0, d))
+	h = lerp(-0.6, h, smoothstep(1.6, 6.0, d))
+	# praia: o vale desce até o mar
+	var praia: float = lerp(0.45, -2.5, smoothstep(-92.0, -112.0, z)) + noise.get_noise_2d(x * 3.0, z * 3.0) * 0.15
+	var abre: float = smoothstep(-74.0, -92.0, z) * (1.0 - smoothstep(23.0, 32.0, e))
+	h = lerp(h, praia, abre)
+	h = lerp(h, -3.0, smoothstep(-104.0, -118.0, z))
+	# do outro lado, a serra fecha o vale
+	return h + smoothstep(86.0, 104.0, z) * (20.0 + noise.get_noise_2d(x * 2.0, z) * 9.0)
+
+func _beach(z: float, x: float, from: float) -> bool:
+	return z < from and height(x, z) < 3.0
 
 func _ready() -> void:
 	rng.seed = 7
@@ -40,6 +53,7 @@ func _ready() -> void:
 	_sky()
 	_ground()
 	_water()
+	_sea()
 	_forest()
 	_player()
 	cam = Camera3D.new()
@@ -72,12 +86,12 @@ func _sky() -> void:
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.36, 0.52, 0.66)
-	env.ambient_light_energy = 0.62
+	env.ambient_light_color = Color(0.48, 0.56, 0.62)
+	env.ambient_light_energy = 0.68
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	env.adjustment_enabled = true
-	env.adjustment_saturation = 1.22
-	env.adjustment_contrast = 1.1
+	env.adjustment_saturation = 1.04
+	env.adjustment_contrast = 1.02
 	env.glow_enabled = true
 	env.glow_intensity = 0.75
 	env.glow_bloom = 0.1
@@ -90,8 +104,8 @@ func _sky() -> void:
 	add_child(we)
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-52, 35, 0)
-	sun.light_color = Color(1.0, 0.84, 0.54)
-	sun.light_energy = 1.7
+	sun.light_color = Color(1.0, 0.93, 0.8)
+	sun.light_energy = 1.5
 	sun.shadow_enabled = true
 	sun.shadow_blur = 2.2
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
@@ -180,6 +194,10 @@ func _ground() -> void:
 			var band := 0.5 + 0.5 * sin(height(x, z) * 1.9 + noise.get_noise_2d(x * 4.0, z * 4.0) * 5.0)
 			col = col.lerp(Color(0.24, 0.29, 0.31).lerp(Color(0.46, 0.47, 0.41), band), smoothstep(0.9, 2.2, slope))
 			col.a = clamp(smoothstep(5.0, 2.6, d), 0.0, 1.0)
+			var areia: float = smoothstep(-76.0, -86.0, z) * (1.0 - smoothstep(0.9, 2.2, slope))
+			var molhado := col.a
+			col = col.lerp(Color(0.86, 0.74, 0.5), areia)
+			col.a = max(molhado, smoothstep(-95.0, -99.0, z))
 			st.set_color(col)
 			st.set_uv(Vector2(x, z) * 0.22)
 			st.add_vertex(Vector3(x, height(x, z), z))
@@ -204,7 +222,7 @@ func _water() -> void:
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var n := 240
 	for i in n + 1:
-		var z := -HALF - 20.0 + i * (HALF + 20.0) * 2.0 / n
+		var z := -94.0 + i * (HALF + 20.0 + 94.0) / n
 		for k in 2:
 			st.set_uv(Vector2(k, z * 0.2))
 			st.set_normal(Vector3.UP)
@@ -229,7 +247,41 @@ func _water() -> void:
 	mi.material_override = m
 	add_child(mi)
 
+func _sea() -> void:
+	var q := PlaneMesh.new()
+	q.size = Vector2(600, 500)
+	q.subdivide_width = 150
+	q.subdivide_depth = 200
+	var fn := FastNoiseLite.new()
+	fn.frequency = 0.03
+	var nt := NoiseTexture2D.new()
+	nt.noise = fn
+	nt.seamless = true
+	nt.as_normal_map = true
+	nt.bump_strength = 6.0
+	var m := ShaderMaterial.new()
+	m.shader = load("res://game/sea.gdshader")
+	m.set_shader_parameter("waves", nt)
+	var mi := MeshInstance3D.new()
+	mi.mesh = q
+	mi.material_override = m
+	mi.position = Vector3(0, -0.34, -344.0)
+	add_child(mi)
+
 # ---------- plantas ----------
+# cipó curvo com folhas, pendurado de cima para baixo (1 m de comprimento base = 4)
+func _vine() -> Array:
+	var pts: Array = []
+	var radii: Array = []
+	var folhas: Array = []
+	for i in 13:
+		var t := i / 12.0
+		var p := Vector3(sin(t * 5.0) * 0.22 * t, -4.0 * t, cos(t * 4.0) * 0.16 * t)
+		pts.append(p)
+		radii.append(0.05 - t * 0.035)
+		if i % 2 == 1:
+			folhas.append(p)
+	return [_tube(pts, radii, 5, 0.0), _clumps(folhas, 0.22, 3, 0.2)]
 func _card(st: SurfaceTool, center: Vector3, basis: Basis, w: float, h: float) -> void:
 	var p := [Vector3(-w, -h, 0), Vector3(w, -h, 0), Vector3(w, h, 0), Vector3(-w, h, 0)]
 	var uv := [Vector2(0, 1), Vector2(1, 1), Vector2(1, 0), Vector2(0, 0)]
@@ -292,15 +344,17 @@ func _arch(z: float, stone: Material, frond: Material) -> void:
 	mi.material_override = mat
 	mi.position = Vector3(stream_x(z), 0, z)
 	add_child(mi)
-	var vine := _trunk(0.04, 0.03, 1.0)
-	var vine_mat := _mat(Color(0.16, 0.22, 0.06))
+	var vine := _vine()
+	var vine_mat := _mat(Color(0.24, 0.3, 0.09))
 	var tuft := _clumps([Vector3.ZERO], 0.5, 5, 0.45)
 	var leaf := _leaf_mat(_leaf_tex(60, 13.0, [Color(0.2, 0.44, 0.1), Color(0.36, 0.6, 0.14)]))
 	for i in range(4, 21):
 		var p: Vector3 = mi.position + pts[i]
 		var length := rng.randf_range(1.0, 4.0)
 		var under: float = p.y - radii[i] * 0.8
-		_add("cipoarco", vine, vine_mat, Transform3D(Basis().scaled(Vector3(1, length, 1)), Vector3(p.x, under - length / 2.0, p.z + rng.randf_range(-1.0, 1.0))), 90.0, false)
+		var vt := Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled_local(Vector3(1, length / 4.0, 1)), Vector3(p.x, under + 0.3, p.z + rng.randf_range(-1.0, 1.0)))
+		_add("cipoarco", vine[0], vine_mat, vt, 90.0, false)
+		_add("cipoarcof", vine[1], leaf, vt, 90.0, false)
 		_add("moita", tuft, leaf, _xf(p.x, p.y + radii[i] * 0.8, p.z, rng.randf_range(1.2, 2.4), rng.randf() * TAU), 100.0, false)
 
 func _flower_mesh() -> ArrayMesh:
@@ -415,21 +469,25 @@ func _forest() -> void:
 	var leaves := _leaf_mat(_leaf_tex(85, 11.0, greens))
 	var big_leaves := _leaf_mat(_leaf_tex(34, 19.0, greens), Color(1.08, 1.1, 0.95))
 	var frond := _leaf_mat(_frond_tex(), Color.WHITE, 0.2)
-	var bark_tex := _noise_tex(128, 0.09, Color(0.5, 0.4, 0.3), Color(1.15, 1.0, 0.82), 4.0)
-	var bark := _mat(Color(0.42, 0.31, 0.22), 1.0, bark_tex, Vector3(3, 4, 1))
-	var pale := _mat(Color(0.74, 0.72, 0.62), 1.0, bark_tex, Vector3(2, 6, 1))
+	var bark_tex := _noise_tex(128, 0.035, Color(0.72, 0.64, 0.54), Color(1.12, 1.04, 0.92), 6.0)
+	var bark := _mat(Color(0.42, 0.31, 0.22), 1.0, bark_tex, Vector3(2, 1, 1))
+	var pale := _mat(Color(0.74, 0.72, 0.62), 1.0, bark_tex, Vector3(1, 2, 1))
 
 	var bump := _relief(0.05, 7.0)
 	for mm in [bark, pale]:
 		mm.normal_enabled = true
 		mm.normal_texture = bump
-		mm.normal_scale = 1.4
+		mm.normal_scale = 0.7
 	# árvores grandes de copa cheia
 	var trunk_a := _trunk(0.42, 0.24, 8.0)
 	var crown_a := _clumps([Vector3(0, 8.6, 0), Vector3(1.9, 7.6, 0.4), Vector3(-1.7, 7.9, -0.8), Vector3(0.3, 7.4, 1.8), Vector3(-0.4, 9.6, -0.3)], 2.0, 11, 0.95)
 	var root := _trunk(0.22, 0.03, 1.5)
+	var vine := _vine()
+	var vine_mat := _mat(Color(0.24, 0.3, 0.09))
 	for i in 300:
 		var p := _spot(5.0)
+		if _beach(p.y, p.x, -76.0):
+			continue
 		var s := rng.randf_range(0.75, 1.35)
 		var y := height(p.x, p.y)
 		var r := rng.randf() * TAU
@@ -439,12 +497,19 @@ func _forest() -> void:
 			var a := r + k * 2.1
 			_add("raiz", root, bark, Transform3D(Basis.from_euler(Vector3(0, -a, 0.95)).scaled(Vector3(s, s, s)), Vector3(p.x + cos(a) * 0.5 * s, y + 0.3 * s, p.y + sin(a) * 0.5 * s)), 30.0, false)
 		solids.append(Vector3(p.x, p.y, 0.45 * s))
+		if i % 3 == 0:
+			var lado := Vector3(cos(r), 0, sin(r)) * 1.6 * s
+			var vt := Transform3D(Basis(Vector3.UP, r).scaled_local(Vector3(s, s * rng.randf_range(0.7, 1.2), s)), Vector3(p.x, y + 7.6 * s, p.y) + lado)
+			_add("cipo", vine[0], vine_mat, vt, 45.0, false)
+			_add("cipofolha", vine[1], leaves, vt, 45.0, false)
 
 	# embaúbas: tronco fino e claro, folhas grandes no alto
 	var trunk_b := _trunk(0.17, 0.1, 7.0)
 	var crown_b := _clumps([Vector3(0, 7.2, 0), Vector3(1.0, 6.6, 0.2), Vector3(-0.9, 6.8, 0.5), Vector3(0.1, 6.4, -1.0)], 0.9, 6, 0.75)
 	for i in 100:
 		var p := _spot(4.0)
+		if _beach(p.y, p.x, -78.0):
+			continue
 		var s := rng.randf_range(0.7, 1.2)
 		var y := height(p.x, p.y)
 		var r := rng.randf() * TAU
@@ -463,24 +528,29 @@ func _forest() -> void:
 	var top := Vector3(2.4, 7.0, 0)
 	var crown_c := _fronds(top, 9, 3.9, 0.85, 1.7)
 	var nut := SphereMesh.new()
-	nut.radius = 0.2
-	nut.height = 0.44
+	nut.radius = 0.13
+	nut.height = 0.31
 	nut.radial_segments = 8
 	nut.rings = 4
-	var nut_mat := _mat(Color(0.28, 0.2, 0.05))
+	var nut_mat := _mat(Color(0.62, 0.56, 0.16), 0.5)
+	var miolo := _trunk(0.2, 0.06, 0.8)
+	var miolo_mat := _mat(Color(0.36, 0.52, 0.14), 0.7)
 	for i in 150:
 		var z := rng.randf_range(-HALF, HALF)
 		var near := i < 100
 		var side := 1.0 if rng.randf() < 0.5 else -1.0
 		var p := Vector2(stream_x(z) + side * rng.randf_range(4.2, 9.0), z) if near else _spot(6.0)
+		if p.y < -96.0 and height(p.x, p.y) < 0.0:
+			continue
 		var s := rng.randf_range(0.65, 1.15)
 		var y := height(p.x, p.y)
 		var r := (PI if side > 0 else 0.0) + rng.randf_range(-0.6, 0.6)
 		var t := _xf(p.x, y - 0.2, p.y, s, r)
 		_add("palmeira", trunk_c, bark, t, 85.0, true)
 		_add("palha", crown_c, frond, t, 90.0, true)
+		_add("miolo", miolo, miolo_mat, t * Transform3D(Basis(), top + Vector3(0, 0.15, 0)), 60.0, false)
 		for k in 3:
-			var q: Vector3 = t * (top + Vector3(cos(k * 2.1) * 0.25, -0.25, sin(k * 2.1) * 0.25))
+			var q: Vector3 = t * (top + Vector3(cos(k * 2.1) * 0.19, -0.22, sin(k * 2.1) * 0.19))
 			_add("coco", nut, nut_mat, _xf(q.x, q.y, q.z, s, 0.0), 45.0, false)
 		solids.append(Vector3(p.x, p.y, 0.3 * s))
 
@@ -492,12 +562,20 @@ func _forest() -> void:
 	grass.cull_mode = BaseMaterial3D.CULL_DISABLED
 	for i in 1300:
 		var p := _spot(3.6)
-		_add("arbusto", bush, leaves, _xf(p.x, height(p.x, p.y), p.y, rng.randf_range(0.6, 1.7), rng.randf() * TAU), 38.0, false)
+		if _beach(p.y, p.x, -80.0):
+			continue
+		var perto: bool = abs(p.x - stream_x(p.y)) < 16.0
+		var s := rng.randf_range(0.35, 0.65) if perto else rng.randf_range(0.8, 1.7)
+		_add("arbusto", bush, leaves, _xf(p.x, height(p.x, p.y), p.y, s, rng.randf() * TAU), 38.0, false)
 	for i in 1600:
 		var p := _spot(3.2)
-		_add("samambaia", fern, frond, _xf(p.x, height(p.x, p.y), p.y, rng.randf_range(0.6, 1.3), rng.randf() * TAU), 34.0, false)
+		if _beach(p.y, p.x, -80.0):
+			continue
+		_add("samambaia", fern, frond, _xf(p.x, height(p.x, p.y), p.y, rng.randf_range(0.45, 0.9), rng.randf() * TAU), 34.0, false)
 	for i in 6000:
 		var p := _spot(3.0)
+		if _beach(p.y, p.x, -82.0):
+			continue
 		_add("capim", blade, grass, _xf(p.x, height(p.x, p.y), p.y, rng.randf_range(0.6, 1.5), rng.randf() * TAU), 24.0, false)
 	var flower := _flower_mesh()
 	var colors := [_mat(Color(1.0, 0.58, 0.04)), _mat(Color(0.85, 0.12, 0.08)), _mat(Color(0.66, 0.16, 0.6))]
@@ -509,13 +587,15 @@ func _forest() -> void:
 	for i in 300:
 		var z := rng.randf_range(-HALF, HALF)
 		var p := Vector2(stream_x(z) + (1.0 if rng.randf() < 0.5 else -1.0) * rng.randf_range(3.4, 8.0), z)
+		if p.y < -82.0:
+			continue
 		var c := 0 if i % 5 < 3 else (1 if i % 5 == 3 else 2)
 		for k in 7:
 			var q := p + Vector2(rng.randfn(), rng.randfn()) * 0.5
 			var h := rng.randf_range(0.3, 0.75)
 			var y := height(q.x, q.y)
 			_add("haste", stem, stem_mat, Transform3D(Basis().scaled(Vector3(1, h / 0.6, 1)), Vector3(q.x, y + h / 2.0, q.y)), 22.0, false)
-			_add("flor%d" % c, flower, colors[c], _xf(q.x, y + h, q.y, rng.randf_range(0.8, 1.4), rng.randf() * TAU, rng.randf_range(-0.4, 0.4)), 34.0, false)
+			_add("flor%d" % c, flower, colors[c], _xf(q.x, y + h, q.y, rng.randf_range(0.55, 0.95), rng.randf() * TAU, rng.randf_range(-0.4, 0.4)), 34.0, false)
 	var rock := SphereMesh.new()
 	rock.radius = 0.7
 	rock.height = 1.1
@@ -535,15 +615,9 @@ func _forest() -> void:
 	dry.cull_mode = BaseMaterial3D.CULL_DISABLED
 	for i in 1300:
 		var p := _spot(3.4)
-		_add("capimalto", tall, dry, _xf(p.x, height(p.x, p.y), p.y, rng.randf_range(0.6, 1.2), rng.randf() * TAU), 26.0, false)
-	var hang := _fronds(Vector3(0, 7.0, 0), 4, 1.0, 0.04, 0.1)
-	var vine := _trunk(0.025, 0.025, 4.0)
-	var vine_mat := _mat(Color(0.2, 0.25, 0.08))
-	for i in 120:
-		var p := _spot(5.0)
-		var y := height(p.x, p.y)
-		_add("cipo", vine, vine_mat, _xf(p.x, y + 5.5 + rng.randf(), p.y, 1.0, 0.0, rng.randf_range(-0.2, 0.2)), 40.0, false)
-		_add("cipofolha", hang, frond, _xf(p.x, y - 3.0, p.y, 1.0, rng.randf() * TAU), 40.0, false)
+		if _beach(p.y, p.x, -84.0):
+			continue
+		_add("capimalto", tall, dry, _xf(p.x, height(p.x, p.y), p.y, rng.randf_range(0.4, 0.7), rng.randf() * TAU), 26.0, false)
 	stone.normal_enabled = true
 	stone.normal_texture = bump
 	stone.normal_scale = 1.6
@@ -552,6 +626,8 @@ func _forest() -> void:
 		var z := rng.randf_range(-HALF, HALF)
 		var x := stream_x(z) + (1.0 if rng.randf() < 0.5 else -1.0) * rng.randf_range(20.0, 25.0)
 		var s := rng.randf_range(2.0, 5.0)
+		if z < -108.0:
+			continue
 		_add("bloco", rock, stone, _xf(x, height(x, z), z, s, rng.randf() * TAU, rng.randf_range(-0.4, 0.4)), 110.0, false)
 		solids.append(Vector3(x, z, 0.66 * s))
 	_arch(-34.0, stone, frond)
@@ -578,6 +654,8 @@ func _steam() -> void:
 	q.size = Vector2(3.2, 1.3)
 	for i in 160:
 		var z := rng.randf_range(-HALF, HALF)
+		if z < -90.0:
+			continue
 		_add("vapor", q, m, _xf(stream_x(z) + rng.randf_range(-2.0, 2.0), 0.15, z, rng.randf_range(0.7, 1.4), 0.0), 40.0, false)
 
 func _shafts() -> void:
@@ -601,15 +679,16 @@ func _shafts() -> void:
 		_add("feixe", q, m, t, 45.0, false)
 
 # ---------- personagem ----------
-func _part(parent: Node3D, mesh: Mesh, color: Color, pos: Vector3) -> MeshInstance3D:
+func _part(parent: Node3D, mesh: Mesh, color: Color, pos: Vector3, scl := Vector3.ONE) -> MeshInstance3D:
 	var m := MeshInstance3D.new()
 	m.mesh = mesh
-	var mat := _mat(color, 0.8)
+	var mat := _mat(color, 0.85)
 	mat.rim_enabled = true
-	mat.rim = 0.45
-	mat.rim_tint = 0.4
+	mat.rim = 0.3
+	mat.rim_tint = 0.5
 	m.material_override = mat
 	m.position = pos
+	m.scale = scl
 	parent.add_child(m)
 	return m
 
@@ -621,30 +700,81 @@ func _capsule(r: float, h: float) -> CapsuleMesh:
 	c.rings = 3
 	return c
 
+func _ball(r: float) -> SphereMesh:
+	var m := SphereMesh.new()
+	m.radius = r
+	m.height = r * 2.0
+	m.radial_segments = 14
+	m.rings = 7
+	return m
+
+# membro afinando, de cima (0) para baixo
+func _limb(parent: Node3D, r0: float, r1: float, length: float, color: Color) -> void:
+	var pts: Array = []
+	var radii: Array = []
+	for i in 5:
+		var t := i / 4.0
+		pts.append(Vector3(0, -length * t, 0))
+		radii.append(lerp(r0, r1, t) * (1.0 + sin(t * PI) * 0.08))
+	_part(parent, _tube(pts, radii, 10, 0.0), color, Vector3.ZERO)
+	_part(parent, _ball(r0), color, Vector3.ZERO)
+	_part(parent, _ball(r1), color, Vector3(0, -length, 0))
+
+func _joint(parent: Node3D, pos: Vector3) -> Node3D:
+	var n := Node3D.new()
+	n.position = pos
+	parent.add_child(n)
+	return n
+
 func _player() -> void:
 	player = Node3D.new()
 	add_child(player)
+	body = _joint(player, Vector3.ZERO)
 	var skin := Color(0.62, 0.42, 0.28)
+	var shirt := Color(0.62, 0.22, 0.13)
+	var pants := Color(0.34, 0.3, 0.2)
+	var boot := Color(0.17, 0.1, 0.06)
+	var pack := Color(0.25, 0.3, 0.16)
+	var hair := Color(0.08, 0.05, 0.03)
 	for s in [-1.0, 1.0]:
-		var leg := Node3D.new()
-		leg.position = Vector3(s * 0.13, 0.88, 0)
-		player.add_child(leg)
-		_part(leg, _capsule(0.11, 0.86), Color(0.24, 0.22, 0.16), Vector3(0, -0.4, 0))
-		_part(leg, _capsule(0.12, 0.34), Color(0.16, 0.1, 0.07), Vector3(0, -0.8, 0.07)).rotation.x = PI / 2
+		var leg := _joint(body, Vector3(s * 0.11, 0.94, 0))
+		_limb(leg, 0.11, 0.08, 0.44, pants)
+		var knee := _joint(leg, Vector3(0, -0.44, 0))
+		_limb(knee, 0.08, 0.06, 0.4, pants)
+		_limb(_joint(knee, Vector3(0, -0.28, 0)), 0.078, 0.08, 0.16, boot)
+		_part(knee, _ball(0.085), boot, Vector3(0, -0.44, 0.07), Vector3(1.0, 0.75, 1.75))
 		legs.append(leg)
-		var arm := Node3D.new()
-		arm.position = Vector3(s * 0.34, 1.46, 0)
-		player.add_child(arm)
-		_part(arm, _capsule(0.085, 0.4), Color(0.55, 0.24, 0.16), Vector3(0, -0.14, 0))
-		_part(arm, _capsule(0.07, 0.42), skin, Vector3(0, -0.45, 0))
+		knees.append(knee)
+		var arm := _joint(body, Vector3(s * 0.27, 1.45, 0))
+		arm.rotation.z = s * 0.08
+		_limb(arm, 0.085, 0.062, 0.29, shirt)
+		var elbow := _joint(arm, Vector3(0, -0.29, 0))
+		_limb(elbow, 0.055, 0.038, 0.27, skin)
+		_part(elbow, _ball(0.052), skin, Vector3(0, -0.31, 0), Vector3(0.75, 1.15, 1.0))
 		arms.append(arm)
-	_part(player, _capsule(0.24, 0.74), Color(0.55, 0.24, 0.16), Vector3(0, 1.22, 0))
-	_part(player, _capsule(0.2, 0.56), Color(0.36, 0.3, 0.14), Vector3(0, 1.22, -0.25))
-	var head := SphereMesh.new()
-	head.radius = 0.17
-	head.height = 0.36
-	_part(player, head, skin, Vector3(0, 1.74, 0))
-	_part(player, head, Color(0.08, 0.05, 0.03), Vector3(0, 1.79, -0.035)).scale = Vector3(1.08, 0.88, 1.08)
+		elbows.append(elbow)
+		_part(body, _ball(0.03), skin, Vector3(s * 0.142, 1.7, 0), Vector3(0.6, 1.2, 1.0))
+		# alças da mochila
+		_part(body, _capsule(0.028, 0.46), pack.darkened(0.3), Vector3(s * 0.13, 1.33, -0.155))
+	# tronco: quadril, cintura, peito e ombros
+	var pts: Array = []
+	var radii: Array = []
+	for v in [[0.9, 0.16], [1.02, 0.165], [1.14, 0.15], [1.3, 0.2], [1.42, 0.225], [1.5, 0.17], [1.55, 0.07]]:
+		pts.append(Vector3(0, v[0], 0))
+		radii.append(v[1])
+	var tronco := _part(body, _tube(pts, radii, 14, 0.0), shirt, Vector3.ZERO, Vector3(1.15, 1.0, 0.75))
+	tronco.name = "tronco"
+	_part(body, _ball(0.165), pants, Vector3(0, 0.93, 0), Vector3(1.15, 0.7, 0.8))
+	_part(body, _ball(0.17), boot, Vector3(0, 1.03, 0), Vector3(1.15, 0.22, 0.8))
+	_part(body, _capsule(0.055, 0.18), skin, Vector3(0, 1.58, 0))
+	_part(body, _ball(0.14), skin, Vector3(0, 1.72, 0.01), Vector3(1.0, 1.12, 1.0))
+	_part(body, _ball(0.028), skin.darkened(0.08), Vector3(0, 1.7, 0.15))
+	_part(body, _ball(0.152), hair, Vector3(0, 1.755, -0.022), Vector3(1.03, 0.98, 1.02))
+	# mochila, tampa e saco de dormir enrolado
+	_part(body, _capsule(0.165, 0.46), pack, Vector3(0, 1.24, -0.28), Vector3(1.1, 1.0, 0.75))
+	_part(body, _ball(0.15), pack.darkened(0.2), Vector3(0, 1.4, -0.31), Vector3(1.2, 0.5, 0.85))
+	_part(body, _ball(0.09), pack.darkened(0.15), Vector3(0, 1.14, -0.4), Vector3(1.2, 1.0, 0.6))
+	_part(body, _capsule(0.08, 0.46), Color(0.6, 0.48, 0.26), Vector3(0, 1.52, -0.29)).rotation.z = PI / 2
 	var z := 0.0
 	player.position = Vector3(stream_x(z) + 3.5, height(stream_x(z) + 3.5, z), z)
 	player.rotation.y = PI
@@ -753,7 +883,7 @@ func _process(dt: float) -> void:
 				p.x = s.x + d.x
 				p.z = s.y + d.y
 		p.x = clamp(p.x, -HALF + 2.0, HALF - 2.0)
-		p.z = clamp(p.z, -HALF + 2.0, HALF - 2.0)
+		p.z = clamp(p.z, -102.0, HALF - 2.0)
 		var from := player.position
 		if not can_walk(from, p):
 			if can_walk(from, Vector3(p.x, from.y, from.z)):
@@ -768,9 +898,18 @@ func _process(dt: float) -> void:
 		player.rotation.y = lerp_angle(player.rotation.y, atan2(dir.x, dir.z), min(1.0, dt * 10.0))
 		walk_t += dt * speed * 2.0 * dir.length()
 		swing = sin(walk_t) * 0.7
+	var k: float = min(1.0, dt * 14.0)
+	var andando: bool = absf(swing) > 0.001
 	for i in 2:
-		var s := swing if i == 0 else -swing
-		legs[i].rotation.x = lerp(legs[i].rotation.x, s, min(1.0, dt * 14.0))
-		arms[i].rotation.x = lerp(arms[i].rotation.x, -s * 0.8, min(1.0, dt * 14.0))
+		var lado := 1.0 if i == 0 else -1.0
+		var sw := swing * lado
+		legs[i].rotation.x = lerp(legs[i].rotation.x, -sw, k)
+		# joelho dobra quando a perna vem para a frente
+		var dobra: float = max(0.0, cos(walk_t) * lado) * 1.1 if andando else 0.04
+		knees[i].rotation.x = lerp(knees[i].rotation.x, dobra, k)
+		arms[i].rotation.x = lerp(arms[i].rotation.x, sw * 0.7, k)
+		elbows[i].rotation.x = lerp(elbows[i].rotation.x, -0.45 - sw * 0.3 if andando else -0.12, k)
+	body.position.y = lerp(body.position.y, abs(cos(walk_t)) * 0.05 if andando else 0.0, k)
+	body.rotation.x = lerp(body.rotation.x, 0.08 if andando else 0.0, k)
 	_camera(min(1.0, dt * 12.0))
-	info.text = "Antes que Anoiteça · teste %d · %d fps" % [3, Engine.get_frames_per_second()]
+	info.text = "Antes que Anoiteça · teste %d · %d fps" % [4, Engine.get_frames_per_second()]

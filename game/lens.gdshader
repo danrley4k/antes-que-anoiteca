@@ -23,11 +23,11 @@ void fragment() {
 	float here = dot(c, l);
 	float gx = dot(textureLod(screen, uv + vec2(px.x, 0.0), 0.0).rgb - textureLod(screen, uv - vec2(px.x, 0.0), 0.0).rgb, l);
 	float gy = dot(textureLod(screen, uv + vec2(0.0, px.y), 0.0).rgb - textureLod(screen, uv - vec2(0.0, px.y), 0.0).rgb, l);
-	c *= 1.0 - smoothstep(0.25, 0.9, length(vec2(gx, gy))) * 0.28;
-	// sombras azuladas, luzes quentes
-	c *= mix(vec3(0.86, 0.98, 1.14), vec3(1.08, 1.01, 0.9), smoothstep(0.1, 0.75, here));
-	c = mix(c, c * c * (3.0 - 2.0 * c), 0.3);
+	c *= 1.0 - smoothstep(0.25, 0.9, length(vec2(gx, gy))) * 0.12;
+	// toque leve de cinema
+	c *= mix(vec3(0.97, 0.995, 1.03), vec3(1.02, 1.0, 0.98), smoothstep(0.1, 0.75, here));
+	c = mix(c, c * c * (3.0 - 2.0 * c), 0.08);
 	c += drop * 0.12;
-	c *= 1.0 - smoothstep(0.35, 0.85, length(SCREEN_UV - 0.5)) * 0.45;
+	c *= 1.0 - smoothstep(0.35, 0.85, length(SCREEN_UV - 0.5)) * 0.25;
 	COLOR = vec4(c, 1.0);
 }
